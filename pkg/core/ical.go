@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 	"uuid"
 
@@ -78,6 +81,14 @@ func icalEventEnd(event *ics.VEvent, start time.Time) (time.Time, error) {
 		return end, nil
 	}
 
+	if value := icalText(event, ics.ComponentPropertyDuration); value != "" {
+		end, err := addICalDuration(start, value)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("read DURATION: %w", err)
+		}
+		return end, nil
+	}
+
 	startProperty := event.GetProperty(ics.ComponentPropertyDtStart)
 	if startProperty != nil && startProperty.GetValueType() == ics.ValueDataTypeDate {
 		// RFC 5545 defines a date-only VEVENT without DTEND as lasting one day.
@@ -99,6 +110,31 @@ func parseICalRRule(event *ics.VEvent, start time.Time) (*rrule.Set, error) {
 	}
 	option.Dtstart = start
 	return newRecurrence(*option, nil)
+}
+
+// icalDuration matches an RFC 5545 dur-value, e.g. P1W, P2DT3H, PT15M.
+var icalDuration = regexp.MustCompile(`^([+-])?P(?:(\d+)W|(\d+)D(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?|T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)$`)
+
+// addICalDuration adds an RFC 5545 duration to start.
+// Weeks and days are nominal (calendar days), hours/minutes/seconds are exact.
+func addICalDuration(start time.Time, value string) (time.Time, error) {
+	m := icalDuration.FindStringSubmatch(value)
+	if m == nil || strings.HasSuffix(value, "T") {
+		return time.Time{}, fmt.Errorf("invalid duration %q", value)
+	}
+	n := func(i int) int {
+		v, _ := strconv.Atoi(m[i]) // empty group -> 0
+		return v
+	}
+
+	sign := 1
+	if m[1] == "-" {
+		sign = -1
+	}
+	days := 7*n(2) + n(3)
+	exact := time.Duration(n(4)+n(7))*time.Hour + time.Duration(n(5)+n(8))*time.Minute + time.Duration(n(6)+n(9))*time.Second
+
+	return start.AddDate(0, 0, sign*days).Add(time.Duration(sign) * exact), nil
 }
 
 func icalText(event *ics.VEvent, property ics.ComponentProperty) string {

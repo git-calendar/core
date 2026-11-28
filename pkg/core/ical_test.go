@@ -114,6 +114,84 @@ END:VCALENDAR`
 	}
 }
 
+func TestParseICalUsesDurationWhenEndIsMissing(t *testing.T) {
+	input := `BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//git-calendar//test//EN
+BEGIN:VEVENT
+UID:duration@example.com
+DTSTART:20260714T100000Z
+DURATION:PT1H30M
+SUMMARY:Meeting
+RRULE:FREQ=DAILY;COUNT=3
+END:VEVENT
+BEGIN:VEVENT
+UID:allday-duration@example.com
+DTSTART;VALUE=DATE:20260720
+DURATION:P2D
+SUMMARY:Trip
+END:VEVENT
+END:VCALENDAR`
+
+	events, err := parseICal(strings.NewReader(input), "Work", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("got %d events, want 2", len(events))
+	}
+
+	assertICalTime(t, events[0].From, time.Date(2026, 7, 14, 10, 0, 0, 0, time.UTC))
+	assertICalTime(t, events[0].To, time.Date(2026, 7, 14, 11, 30, 0, 0, time.UTC))
+	assertICalTime(t, events[1].From, time.Date(2026, 7, 20, 0, 0, 0, 0, time.Local))
+	assertICalTime(t, events[1].To, time.Date(2026, 7, 22, 0, 0, 0, 0, time.Local))
+}
+
+func TestAddICalDuration(t *testing.T) {
+	start := time.Date(2026, 3, 28, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		value string
+		want  time.Time
+	}{
+		{"P1W", start.AddDate(0, 0, 7)},
+		{"P2D", start.AddDate(0, 0, 2)},
+		{"P1DT2H3M4S", start.AddDate(0, 0, 1).Add(2*time.Hour + 3*time.Minute + 4*time.Second)},
+		{"PT15M", start.Add(15 * time.Minute)},
+		{"+PT1H", start.Add(time.Hour)},
+		{"-PT1H", start.Add(-time.Hour)},
+		{"PT0S", start},
+	}
+	for _, tt := range tests {
+		got, err := addICalDuration(start, tt.value)
+		if err != nil {
+			t.Errorf("addICalDuration(%q) error: %v", tt.value, err)
+			continue
+		}
+		assertICalTime(t, got, tt.want)
+	}
+
+	for _, value := range []string{"", "P", "PT", "P1DT", "P1H", "PT1D", "P1W2D", "1H", "P1.5D"} {
+		if _, err := addICalDuration(start, value); err == nil {
+			t.Errorf("addICalDuration(%q) succeeded, want error", value)
+		}
+	}
+}
+
+func TestAddICalDurationDaysAreNominalAcrossDST(t *testing.T) {
+	prague, err := time.LoadLocation("Europe/Prague")
+	if err != nil {
+		t.Skip(err)
+	}
+	// DST starts on 2026-03-29 in Prague, so that day only has 23 hours
+	start := time.Date(2026, 3, 28, 10, 0, 0, 0, prague)
+
+	got, err := addICalDuration(start, "P1D")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertICalTime(t, got, time.Date(2026, 3, 29, 10, 0, 0, 0, prague))
+}
+
 func TestParseICalSupportsRecurrenceModifiers(t *testing.T) {
 	input := `BEGIN:VCALENDAR
 VERSION:2.0
