@@ -74,8 +74,9 @@ func (c *Core) UpdateTag(calendar string, tag Tag) (*Tag, error) {
 	return &tag, commitWorktree(wt, fmt.Sprintf("Updated tag %s", tag.ID))
 }
 
-// RemoveTag clears the tag from affected events, then deletes it from the calendar repository.
-func (c *Core) RemoveTag(calendar string, id uuid.UUID) error {
+// RemoveTag deletes a tag from the calendar repository. Events with this tag are
+// deleted when deleteEvents is set, otherwise they are moved to the moveTo tag (nil = untagged).
+func (c *Core) RemoveTag(calendar string, id uuid.UUID, deleteEvents bool, moveTo *uuid.UUID) error {
 	if id == uuid.Nil() {
 		return errors.New("invalid tag id")
 	}
@@ -85,15 +86,31 @@ func (c *Core) RemoveTag(calendar string, id uuid.UUID) error {
 		return err
 	}
 
+	if !deleteEvents && moveTo != nil {
+		if *moveTo == id || !slices.ContainsFunc(cal.Tags, func(t Tag) bool { return t.ID == *moveTo }) {
+			return errcode.Wrap(errcode.TagNotFound, errors.New("invalid target tag"))
+		}
+	}
+
+	var affected []*Event
 	for _, event := range c.events {
-		if event == nil || event.Calendar != calendar || event.TagID == nil || *event.TagID != id {
+		if event != nil && event.Calendar == calendar && event.TagID != nil && *event.TagID == id {
+			affected = append(affected, event)
+		}
+	}
+
+	for _, event := range affected {
+		if deleteEvents {
+			if err := c.RemoveEvent(*event); err != nil {
+				return fmt.Errorf("failed to remove event %s: %w", event.ID, err)
+			}
 			continue
 		}
 
 		updated := *event
-		updated.TagID = nil
-		if err := c.saveAndCommitEvent(&updated, fmt.Sprintf("Removed tag %s from event %s", id, event.ID)); err != nil {
-			return fmt.Errorf("failed to remove tag from event %s: %w", event.ID, err)
+		updated.TagID = moveTo
+		if err := c.saveAndCommitEvent(&updated, fmt.Sprintf("Moved event %s from tag %s", event.ID, id)); err != nil {
+			return fmt.Errorf("failed to retag event %s: %w", event.ID, err)
 		}
 		*event = updated
 	}

@@ -311,14 +311,24 @@ func (a *Api) UpdateTag(calendar, tagJSON string) (string, error) {
 	return string(data), nil
 }
 
-// RemoveTag removes a tag by its ID.
-func (a *Api) RemoveTag(calendar, id string) error {
+// RemoveTag removes a tag by its ID. Its events are deleted when deleteEvents is set,
+// otherwise they are moved to the tag with moveToID (empty = untagged).
+func (a *Api) RemoveTag(calendar, id string, deleteEvents bool, moveToID string) error {
 	parsedID, err := uuid.Parse(id)
 	if err != nil {
 		return fmt.Errorf("invalid tag ID: %w", err)
 	}
 
-	return a.inner.RemoveTag(calendar, parsedID)
+	var moveTo *uuid.UUID
+	if moveToID != "" {
+		parsedMoveTo, err := uuid.Parse(moveToID)
+		if err != nil {
+			return fmt.Errorf("invalid target tag ID: %w", err)
+		}
+		moveTo = &parsedMoveTo
+	}
+
+	return a.inner.RemoveTag(calendar, parsedID, deleteEvents, moveTo)
 }
 
 // ------------------------------------------------ Helpers -------------------------------------------------

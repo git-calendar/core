@@ -140,7 +140,7 @@ func TestTag_RemoveTag_RemovesTag(t *testing.T) {
 		t.Fatalf("CreateTag failed: %v", err)
 	}
 
-	if err := c.RemoveTag(testCalendarName, tag.ID); err != nil {
+	if err := c.RemoveTag(testCalendarName, tag.ID, false, nil); err != nil {
 		t.Fatalf("RemoveTag failed: %v", err)
 	}
 
@@ -203,7 +203,7 @@ func TestTag_RemoveTag_UntagsAffectedEvents(t *testing.T) {
 		TagID:    &otherTagID,
 	})
 
-	if err := c.RemoveTag(testCalendarName, removedTag.ID); err != nil {
+	if err := c.RemoveTag(testCalendarName, removedTag.ID, false, nil); err != nil {
 		t.Fatalf("RemoveTag failed: %v", err)
 	}
 
@@ -219,10 +219,124 @@ func TestTag_RemoveTag_UntagsAffectedEvents(t *testing.T) {
 	assertEventTag(t, c, unaffected.ID, &otherTag.ID)
 }
 
+func TestTag_RemoveTag_MovesAffectedEvents(t *testing.T) {
+	c := newTestCore(t)
+
+	removedTag := newTestTag("work", "blue")
+	targetTag := newTestTag("personal", "green")
+	if _, err := c.CreateTag(testCalendarName, removedTag); err != nil {
+		t.Fatalf("CreateTag removed tag failed: %v", err)
+	}
+	if _, err := c.CreateTag(testCalendarName, targetTag); err != nil {
+		t.Fatalf("CreateTag target tag failed: %v", err)
+	}
+
+	start := time.Date(2026, time.January, 1, 10, 0, 0, 0, time.UTC)
+	removedTagID := removedTag.ID
+	tagged := createEvent(t, c, core.Event{
+		ID:       uuid.New(),
+		Calendar: testCalendarName,
+		Title:    "Tagged event",
+		From:     start,
+		To:       start.Add(time.Hour),
+		TagID:    &removedTagID,
+	})
+
+	if err := c.RemoveTag(testCalendarName, removedTag.ID, false, &targetTag.ID); err != nil {
+		t.Fatalf("RemoveTag failed: %v", err)
+	}
+	assertEventTag(t, c, tagged.ID, &targetTag.ID)
+
+	if err := c.LoadCalendars(); err != nil {
+		t.Fatalf("LoadCalendars failed: %v", err)
+	}
+	assertEventTag(t, c, tagged.ID, &targetTag.ID)
+}
+
+func TestTag_RemoveTag_InvalidTargetReturnsError(t *testing.T) {
+	c := newTestCore(t)
+
+	tag := newTestTag("work", "blue")
+	if _, err := c.CreateTag(testCalendarName, tag); err != nil {
+		t.Fatalf("CreateTag failed: %v", err)
+	}
+
+	missing := uuid.New()
+	if err := c.RemoveTag(testCalendarName, tag.ID, false, &missing); err == nil {
+		t.Fatalf("expected error for missing target tag")
+	}
+	if err := c.RemoveTag(testCalendarName, tag.ID, false, &tag.ID); err == nil {
+		t.Fatalf("expected error for target tag equal to removed tag")
+	}
+}
+
+func TestTag_RemoveTag_DeletesAffectedEvents(t *testing.T) {
+	c := newTestCore(t)
+
+	removedTag := newTestTag("work", "blue")
+	otherTag := newTestTag("personal", "green")
+	if _, err := c.CreateTag(testCalendarName, removedTag); err != nil {
+		t.Fatalf("CreateTag removed tag failed: %v", err)
+	}
+	if _, err := c.CreateTag(testCalendarName, otherTag); err != nil {
+		t.Fatalf("CreateTag other tag failed: %v", err)
+	}
+
+	start := time.Date(2026, time.January, 1, 10, 0, 0, 0, time.UTC)
+	removedTagID := removedTag.ID
+	otherTagID := otherTag.ID
+	tagged := createEvent(t, c, core.Event{
+		ID:       uuid.New(),
+		Calendar: testCalendarName,
+		Title:    "Tagged event",
+		From:     start,
+		To:       start.Add(time.Hour),
+		TagID:    &removedTagID,
+	})
+	repeating := createEvent(t, c, core.Event{
+		ID:       uuid.New(),
+		Calendar: testCalendarName,
+		Title:    "Tagged repeating event",
+		From:     start.AddDate(0, 0, 1),
+		To:       start.AddDate(0, 0, 1).Add(time.Hour),
+		TagID:    &removedTagID,
+		Repeat:   recurrenceWithCount(t, start.AddDate(0, 0, 1), "DAILY", 3),
+	})
+	unaffected := createEvent(t, c, core.Event{
+		ID:       uuid.New(),
+		Calendar: testCalendarName,
+		Title:    "Other tag event",
+		From:     start.AddDate(0, 0, 2),
+		To:       start.AddDate(0, 0, 2).Add(time.Hour),
+		TagID:    &otherTagID,
+	})
+
+	// moveTo is ignored when deleting
+	if err := c.RemoveTag(testCalendarName, removedTag.ID, true, &otherTagID); err != nil {
+		t.Fatalf("RemoveTag failed: %v", err)
+	}
+
+	assertDeleted := func() {
+		t.Helper()
+		for _, id := range []uuid.UUID{tagged.ID, repeating.ID} {
+			if _, err := c.GetEvent(id); err == nil {
+				t.Fatalf("expected event %s to be deleted", id)
+			}
+		}
+		assertEventTag(t, c, unaffected.ID, &otherTag.ID)
+	}
+	assertDeleted()
+
+	if err := c.LoadCalendars(); err != nil {
+		t.Fatalf("LoadCalendars failed: %v", err)
+	}
+	assertDeleted()
+}
+
 func TestTag_RemoveTag_InvalidIDReturnsError(t *testing.T) {
 	c := newTestCore(t)
 
-	err := c.RemoveTag(testCalendarName, uuid.Nil())
+	err := c.RemoveTag(testCalendarName, uuid.Nil(), false, nil)
 	if err == nil {
 		t.Fatalf("expected invalid tag id error")
 	}
@@ -241,7 +355,7 @@ func TestTag_InvalidCalendarReturnsError(t *testing.T) {
 		t.Fatalf("expected UpdateTag invalid calendar error")
 	}
 
-	if err := c.RemoveTag("missing", tag.ID); err == nil {
+	if err := c.RemoveTag("missing", tag.ID, false, nil); err == nil {
 		t.Fatalf("expected RemoveTag invalid calendar error")
 	}
 }

@@ -139,7 +139,7 @@ func registerCallbacks(api *api.Api) {
 			}),
 			"removeTag": js.FuncOf(func(this js.Value, args []js.Value) any {
 				return wrapPromise(func() (any, error) {
-					return nil, api.RemoveTag(args[0].String(), args[1].String())
+					return nil, api.RemoveTag(args[0].String(), args[1].String(), args[2].Bool(), args[3].String())
 				})
 			}),
 			"setCorsProxy": js.FuncOf(func(this js.Value, args []js.Value) any {
